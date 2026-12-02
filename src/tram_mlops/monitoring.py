@@ -9,11 +9,12 @@ from __future__ import annotations
 
 import argparse
 import json
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import pandas as pd
+from pandas.api.types import union_categoricals
 
 from tram_mlops import storage
 from tram_mlops.config import load_config, resolve_path
@@ -21,21 +22,57 @@ from tram_mlops.config import load_config, resolve_path
 WINDOWS = {"1h": pd.Timedelta(hours=1), "24h": pd.Timedelta(hours=24)}
 
 
-def read_scored(pred_dir: Path, start: date, end: date) -> pd.DataFrame:
-    """Scored forecasts logged on the UTC days ``start``..``end``."""
-    records: list[dict[str, Any]] = []
+# The forecaster's record (forecaster._log and ._score), stored column by column.
+TIME_COLUMNS = ("observed_at", "issued_at", "scored_at")
+TEXT_COLUMNS = ("trip", "line", "direction", "segment", "model_version")
+NUMBER_COLUMNS = ("vehicle", "horizon_s", "delay_now", "predicted", "actual")
+COLUMNS = ("vehicle", "trip", "line", "direction", "observed_at", "issued_at", "horizon_s",
+           "delay_now", "predicted", "segment", "model_version", "actual", "scored_at")
+CHUNK_ROWS = 50_000
+
+
+def read_scored(pred_dir: Path, start: date, end: date, since: pd.Timestamp | None = None) -> pd.DataFrame:
+    """Scored forecasts logged on the UTC days ``start``..``end``, observed at or after ``since``.
+
+    A day holds about 190k forecasts. They are read one at a time and turned into typed columns
+    every ``CHUNK_ROWS``, never held as dicts: two days as a list of dicts peaked at 730 MB and
+    got the dashboard OOM-killed.
+    """
+    cutoff = since.to_pydatetime() if since is not None else None
+    chunks: list[pd.DataFrame] = []
+    columns: dict[str, list[Any]] = {col: [] for col in COLUMNS}
     day = start
     while day <= end:
         path = pred_dir / f"forecasts_{day:%Y-%m-%d}.jsonl.gz"
-        if path.exists():
-            records.extend(storage.read_gzip_jsonl(path))
         day += timedelta(days=1)
-    df = pd.DataFrame.from_records(records)
-    if df.empty:
-        return df
-    for col in ("observed_at", "issued_at", "scored_at"):
-        df[col] = pd.to_datetime(df[col], utc=True, format="ISO8601")
+        if not path.exists():
+            continue
+        for record in storage.iter_gzip_jsonl(path):
+            if cutoff is not None and datetime.fromisoformat(record["observed_at"]) < cutoff:
+                continue
+            for col, values in columns.items():
+                values.append(record.get(col))
+            if len(columns["observed_at"]) >= CHUNK_ROWS:
+                chunks.append(_typed(columns))
+                columns = {col: [] for col in COLUMNS}
+    if columns["observed_at"]:
+        chunks.append(_typed(columns))
+    if not chunks:
+        return pd.DataFrame(columns=list(COLUMNS))
+    df = pd.concat(chunks, ignore_index=True)
+    for col in TEXT_COLUMNS:  # chunks have different categories, which concat turns into objects
+        df[col] = union_categoricals([chunk[col] for chunk in chunks])
     return df
+
+
+def _typed(columns: dict[str, list[Any]]) -> pd.DataFrame:
+    df = pd.DataFrame({
+        **{col: pd.to_datetime(pd.Series(columns[col]), utc=True, format="ISO8601") for col in TIME_COLUMNS},
+        **{col: pd.Series(columns[col], dtype="category") for col in TEXT_COLUMNS},
+        # float64 throughout: ``actual`` is missing (NaN) when a forecast couldn't be matched.
+        **{col: pd.Series(columns[col], dtype="float64") for col in NUMBER_COLUMNS},
+    })
+    return df[list(COLUMNS)]
 
 
 def _scores(df: pd.DataFrame) -> dict[str, Any]:
@@ -65,7 +102,7 @@ def live_metrics(scored: pd.DataFrame, now: pd.Timestamp | None = None) -> dict[
         # Unmatched forecasts: the trip ended or the data had a gap; no "true answer" exists.
         entry["matched_pct"] = round(100 * float(window["actual"].notna().mean()), 1)
         entry["overall"] = _scores(window)
-        entry["segments"] = {seg: _scores(rows) for seg, rows in window.groupby("segment")}
+        entry["segments"] = {seg: _scores(rows) for seg, rows in window.groupby("segment", observed=True)}
         entry["model_versions"] = sorted(window["model_version"].dropna().unique().tolist())
         out[name] = entry
     return out

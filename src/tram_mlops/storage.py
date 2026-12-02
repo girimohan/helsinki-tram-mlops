@@ -20,7 +20,7 @@ import os
 import re
 import shutil
 import tempfile
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -225,19 +225,22 @@ def append_gzip_jsonl(path: Path, records: list[dict[str, Any]]) -> None:
         f.write(gzip.compress(data.encode("utf-8"), compresslevel=6, mtime=0))
 
 
-def read_gzip_jsonl(path: Path) -> list[dict[str, Any]]:
-    """Records from an append-only gzip JSONL log, ignoring a truncated final member or line."""
-    records = []
+def iter_gzip_jsonl(path: Path) -> Iterator[dict[str, Any]]:
+    """Records from an append-only gzip JSONL log, one at a time, ignoring a truncated final member or line."""
     try:
         with gzip.open(path, "rt", encoding="utf-8") as f:
             for line in f:
                 try:
-                    records.append(json.loads(line))
+                    yield json.loads(line)
                 except json.JSONDecodeError:
                     continue
     except (EOFError, gzip.BadGzipFile, OSError):
-        pass  # the writer was interrupted mid-member; keep what was read before it
-    return records
+        return  # the writer was interrupted mid-member; keep what was read before it
+
+
+def read_gzip_jsonl(path: Path) -> list[dict[str, Any]]:
+    """All records of an append-only gzip JSONL log (see ``iter_gzip_jsonl``)."""
+    return list(iter_gzip_jsonl(path))
 
 
 # --- manifest --------------------------------------------------------------------------

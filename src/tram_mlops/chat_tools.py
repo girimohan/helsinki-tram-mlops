@@ -414,7 +414,8 @@ class TramData:
 
     def forecast_accuracy(self) -> dict[str, Any]:
         now = self.clock()
-        scored = monitoring.read_scored(self.predictions_dir, (now - pd.Timedelta(days=1)).date(), now.date())
+        since = now - pd.Timedelta(hours=24)
+        scored = monitoring.read_scored(self.predictions_dir, since.date(), now.date(), since=since)
         if scored.empty:
             return {"error": "No scored forecasts yet."}
         metrics = monitoring.live_metrics(scored, now)

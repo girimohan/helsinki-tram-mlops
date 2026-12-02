@@ -19,6 +19,7 @@ How this project was built, in order: what each stage set out to do, the decisio
 | 11 Nov | [E18 Chat assistant](#e18-chat-assistant-11-nov) | Ask page: an LLM answers tram questions through read-only tools | `1312484`…`b87e2cd` |
 | 11 Nov | [E17 Late-tram weakness](#e17-late-tram-weakness-11-nov) | Absolute-error loss; the model now beats persistence at every delay level | `5afe34b` |
 | 11 Nov | [E15 Anomaly detection](#e15-anomaly-detection-11-nov) | Live incident detection: stuck trams, delay jumps, incidents grouped by place | see the roadmap |
+| 2 Dec | [Three-week check and Model health fix](#three-week-check-and-model-health-fix-2-dec) | 24 days collected without gaps; the Model health page no longer runs the dashboard out of memory | "Model health: read scored forecasts in bounded memory" |
 
 ---
 
@@ -257,6 +258,28 @@ How this project was built, in order: what each stage set out to do, the decisio
 
 ---
 
+## Three-week check and Model health fix (2 Dec)
+
+**Goal.** Check the system after three weeks unattended, before using the data it collected.
+
+**Found.**
+- **Collection is complete.** All 24 days from 9 Nov to 2 Dec are processed: 14.1M rows, 11–17 MB per day partition (weekends smaller), 2.7 GB on the 25 GB volume. The only gap is 12 minutes on 14 Nov, when the VM rebooted. The collector, archiver and forecaster have run without a restart since.
+- **The Model health page crashed the dashboard.** The kernel had killed Streamlit 15 times at its 1 GB cap. The page read yesterday's and today's scored forecasts (about 190k a day) as a list of Python dicts before building a DataFrame. That peaked at 734 MB for one read. On 11 Nov there was only part of a day, so it never showed.
+- **One hourly processing run was killed** while the dashboard was crash-looping. The job is the one meant to go when memory runs short, and the next run redid its day.
+
+**Fix.**
+- `monitoring.read_scored` streams records and converts them to typed columns every 50k rows: timestamps as datetimes, text as categoricals, numbers as floats. It also takes a `since` cutoff.
+- The dashboard and the chatbot read only the last 24 h, which is all they show. The dashboard caches one read per minute, shared by the Live and Model health pages.
+
+**Results** (real logs of 1–2 Dec, 207k forecasts in the window):
+- Peak memory of one read: 734 MB → 60 MB. The cached frame: 123 MB → 14 MB.
+- Live metrics are identical to before: 34.4 s MAE over 24 h against 64.8 s for persistence on all forecasts, 36.8 s against 44.3 s en route.
+- A test checks the cutoff, the column types and that a truncated final gzip member is skipped.
+
+**Problems.** SSH timed out because the home IP had changed; the security group now also allows the new address.
+
+---
+
 ## Lessons across stages
 
 - **Measure on the server's limits, not the laptop's.** Memory drove E2's design, and it's still open for training.
@@ -264,7 +287,7 @@ How this project was built, in order: what each stage set out to do, the decisio
 - **Deploys need the same care as code.** The stale-image incident cost a day's partition. Shared images, deploy only on green CI, and backups that never delete all came from problems like it.
 - **Archive what can't be backfilled early.** HSL's predictions and alerts are now usable for the chatbot, and later for a "beats HSL" benchmark, only because archiving started before there was a use for them.
 
-## Current state and next steps (11 Nov 2026)
+## Current state and next steps (2 Dec 2026)
 
 **Running.** On one cPouta VM:
 - **Collection:** the collector and the GTFS-RT archiver
@@ -272,7 +295,7 @@ How this project was built, in order: what each stage set out to do, the decisio
 - **Dashboard:** five pages, behind Caddy
 - **Scheduled jobs:** hourly processing and backups, and deploys on green CI
 
-**Data.** Collected since 9 Nov, weekdays only so far.
+**Data.** 24 days collected since 9 Nov, including three weekends. The deployed model was still trained on 11 Nov, on three weekdays.
 
 **Deliverables.** Five of six are live:
 - live tracking

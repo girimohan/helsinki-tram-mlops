@@ -67,6 +67,33 @@ def test_live_metrics_compare_model_and_persistence_on_the_same_rows(setup):
     assert list(over_time.columns) == ["Model", "Persistence"] and len(over_time) >= 3
 
 
+def test_read_scored_keeps_only_the_window_in_compact_columns(tmp_path):
+    from tram_mlops import storage
+
+    def record(minute, actual):
+        return {"vehicle": 401, "trip": "401#x", "line": "4", "direction": "1",
+                "observed_at": at(minute).isoformat(), "issued_at": at(minute).isoformat(), "horizon_s": 300,
+                "delay_now": 30, "predicted": 40.5, "segment": "en_route", "model_version": "v1",
+                "actual": actual, "scored_at": at(minute + 6).isoformat()}
+
+    day = T0.date()
+    storage.append_gzip_jsonl(tmp_path / f"forecasts_{day - timedelta(days=1):%Y-%m-%d}.jsonl.gz",
+                              [record(-60 * 24, 45)])
+    path = tmp_path / f"forecasts_{day:%Y-%m-%d}.jsonl.gz"
+    storage.append_gzip_jsonl(path, [record(0, 45), record(10, None), record(20, 50)])
+    with open(path, "ab") as f:
+        f.write(b"\x1f\x8b\x08\x00truncated")  # the writer died mid-member
+
+    everything = monitoring.read_scored(tmp_path, day - timedelta(days=1), day)
+    assert len(everything) == 4
+    recent = monitoring.read_scored(tmp_path, day - timedelta(days=1), day, since=at(10))
+    assert recent["observed_at"].tolist() == [at(10), at(20)]
+    assert recent["actual"].isna().tolist() == [True, False]
+    assert recent["line"].dtype == "category" and recent["predicted"].dtype == "float64"
+    assert str(recent["observed_at"].dtype) == "datetime64[ns, UTC]"
+    assert monitoring.read_scored(tmp_path, day, day, since=at(30)).empty
+
+
 def test_no_model_means_no_forecasts_until_one_is_saved(tmp_path, synthetic_raw):
     raw_dir = tmp_path / "raw"
     raw_dir.mkdir()

@@ -356,9 +356,13 @@ def render_forecast(df: pd.DataFrame, limit: int | None = None) -> None:
 
 
 @st.cache_data(ttl=60, max_entries=2)
-def scored_forecasts(predictions_dir: Path, today: date) -> pd.DataFrame:
-    """The forecaster's scored forecasts from yesterday and today (UTC)."""
-    return monitoring.read_scored(predictions_dir, today - timedelta(days=1), today)
+def scored_forecasts(predictions_dir: Path, minute: pd.Timestamp) -> pd.DataFrame:
+    """The forecaster's scored forecasts observed in the 24 h before ``minute`` (UTC).
+
+    Keyed by the minute, so every page shares one read per minute and at most two are cached.
+    """
+    since = minute - pd.Timedelta(hours=24)
+    return monitoring.read_scored(predictions_dir, since.date(), minute.date(), since=since)
 
 
 def render_live_forecast(lines: list[str], now: pd.Timestamp) -> None:
@@ -375,7 +379,7 @@ def render_live_forecast(lines: list[str], now: pd.Timestamp) -> None:
         return
 
     horizon_min = snapshot["horizon_s"] / 60
-    hour = monitoring.live_metrics(scored_forecasts(PREDICTIONS_DIR, now.date()), now)["1h"]
+    hour = monitoring.live_metrics(scored_forecasts(PREDICTIONS_DIR, now.floor("min")), now)["1h"]
     en_route = hour.get("segments", {}).get("en_route", {})
     if en_route.get("rows"):
         m1, m2, m3 = st.columns(3)
@@ -1038,7 +1042,7 @@ def line_errors(scored: pd.DataFrame) -> pd.DataFrame:
     if df.empty:
         return pd.DataFrame()
     df = df.assign(model=(df["predicted"] - df["actual"]).abs(), persistence=(df["delay_now"] - df["actual"]).abs())
-    table = df.groupby("line").agg(forecasts=("model", "size"), model=("model", "mean"),
+    table = df.groupby("line", observed=True).agg(forecasts=("model", "size"), model=("model", "mean"),
                                    persistence=("persistence", "mean"))
     table = table[table["forecasts"] >= 20]
     table["improvement"] = 100 * (1 - table["model"] / table["persistence"])
@@ -1051,7 +1055,7 @@ def model_health_page() -> None:
                "tram every 30 s is logged and, 5 minutes later, scored against the delay the tram actually "
                "had, using the same definition the model was trained on. Persistence (\"the delay stays as "
                "it is\") is scored on the same forecasts.")
-    scored = scored_forecasts(PREDICTIONS_DIR, now.date())
+    scored = scored_forecasts(PREDICTIONS_DIR, now.floor("min"))
     if scored.empty:
         st.info("No scored forecasts yet. Start the forecaster with `python -m tram_mlops.forecaster`; "
                 "the first scores appear about 6 minutes later.")
