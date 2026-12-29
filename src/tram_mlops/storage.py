@@ -25,6 +25,7 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pandas as pd
 import pyarrow as pa
 import pyarrow.dataset as ds
@@ -193,6 +194,13 @@ def _positions_frame(table: pa.Table) -> pd.DataFrame:
         if col in df:
             df[col] = df[col].astype("string")
     return df
+
+
+def day_timestamps(root: Path, day: date) -> np.ndarray:
+    """One day's record times as sorted ``datetime64[ns]`` (UTC). Reads only the timestamp column."""
+    with pq.ParquetFile(partition_path(root, day)) as file:
+        times = file.read(columns=["timestamp"]).column(0).to_numpy()
+    return np.sort(times.astype("datetime64[ns]"))
 
 
 def iter_vehicle_batches(root: Path, day: date, columns: Iterable[str], batch_rows: int) -> Iterator[pd.DataFrame]:

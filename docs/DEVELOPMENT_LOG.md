@@ -21,6 +21,7 @@ How this project was built, in order: what each stage set out to do, the decisio
 | 11 Nov | [E15 Anomaly detection](#e15-anomaly-detection-11-nov) | Live incident detection: stuck trams, delay jumps, incidents grouped by place | see the roadmap |
 | 2 Dec | [Three-week check and Model health fix](#three-week-check-and-model-health-fix-2-dec) | The Model health page no longer runs the dashboard out of memory (its claim of gap-free data was wrong, see 29 Dec) | `d087cf0` |
 | 29 Dec | [Collection gaps](#collection-gaps-and-the-baseline-job-29-dec) | The baseline job no longer stalls the server and the collector: 1,161 MB → 386 MB peak | "Anomaly baseline: build in bounded memory" |
+| 29 Dec | [E10 part 1 Gap detection](#e10-part-1-gap-detection-29-dec) | Collection gaps are found from the records and shown on the System page; alerts are decided but only logged so far | "Collection gaps: detect, show and log alerts" |
 
 ---
 
@@ -304,6 +305,34 @@ How this project was built, in order: what each stage set out to do, the decisio
 
 **Still open.** Nothing alerts on collection gaps, which is why this went unnoticed for five weeks (E10). Training and backtests must allow for the gaps.
 
+## E10 part 1 Gap detection (29 Dec)
+
+**Goal.** Notice lost data within the hour, not after five weeks: find gaps between records, show them, and raise an alert for a new gap or an hourly job that keeps failing.
+
+**Built.**
+- `gaps.py` finds stretches of 10+ minutes without a record from any tram. It reads only the timestamp column, one day at a time.
+- The System page has a "Collection gaps" section: gaps, time lost and longest gap over the last 14 service days, minutes lost per day, and a list. It says so when nothing is arriving right now.
+- `watch.py` runs last in the hourly job, also when the job's other steps fail or are killed, and passes on their exit code.
+
+**Key decisions.**
+- **Only service hours count**, 05:00–02:00 Helsinki time (`[gaps]` in the config). A longer silence is cut to the service hours it covers, one piece per service day. On 10–11 Nov no tram reported from about 02:48 to 04:00.
+- **Gaps cross file boundaries.** The last record of a day is carried into the next, also over days without a partition.
+- **A job "keeps failing" at 2 failed runs in 24 h**, not 2 in a row. A failed baseline build now waits 6 h, and the runs in between succeed, so "in a row" would have missed the fault behind this work.
+- **Each gap is alerted once**, and a failing job once a day. If sending fails, the next run tries again.
+
+**Results.**
+- On the three days of real data on the laptop (9–11 Nov, 992k rows) it finds one gap, 16 minutes on 9 Nov, and none at night. That takes 0.15 s.
+- The watch step peaks at 121 MB on the laptop, 88 MB of it imports.
+
+**Problems.**
+- The first version looked only one day back for the last record, so an outage over a whole missing day was lost when asking for recent days only. A test caught it.
+
+**Still open.**
+- **No alert channel yet.** Alerts go to the job's log (`journalctl -u tram-process`), so nobody is notified.
+- **The server can't report its own death.** That needs an outside service that notices when the hourly job stops checking in.
+- **Weekend service hours are unverified.** The night hours come from weekdays; if trams start later on Sundays, those mornings will show false gaps.
+- It hasn't run on the server, so the 116 known gaps haven't been reproduced with it.
+
 ---
 
 ## Lessons across stages
@@ -333,4 +362,4 @@ How this project was built, in order: what each stage set out to do, the decisio
 
 Automated retraining (E7) is on hold; it first needs training to fit in the server's memory.
 
-**Other open items.** See the roadmap's [Status table](ROADMAP.md#status). Next in order: E4 data-quality reports, E10 alerts (collection gaps first) and E11 drift for monitoring, and the E15 follow-ups. Also: rerun the E5 backtest and the anomaly replay as weekends and more weeks arrive.
+**Other open items.** See the roadmap's [Status table](ROADMAP.md#status). Next in order: E4 data-quality reports, the alert channel for E10 (gaps are detected but only logged) and E11 drift for monitoring, and the E15 follow-ups. Also: rerun the E5 backtest and the anomaly replay as weekends and more weeks arrive.

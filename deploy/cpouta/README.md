@@ -138,6 +138,7 @@ Log out and back in once so that `docker` works without `sudo`.
 | Disk space | `df -h /srv/tram` |
 | Copy data to the laptop | On the laptop: `scp "tram:/srv/tram/data/raw/tram_2026-11-*" data/raw/` (days older than yesterday are `.jsonl.gz`) |
 | Processing | Automatic: `tram-process.timer` runs `docker compose run --rm process` at half past every hour. It gzips raw days older than yesterday (about 8× smaller) and rebuilds only the day partitions whose raw file changed. Log: `journalctl -u tram-process -n 30` |
+| Collection gaps | On the dashboard's System page. The hourly job ends by checking for new gaps and repeated failures; for now it only logs them: `journalctl -u tram-process \| grep ALERT` |
 | Reprocess days | `docker compose run --rm process python -m tram_mlops.process --since 2026-11-10` (or `--rebuild` for all) |
 | Train | On the laptop for now (`train_days` in the config bounds the memory). Scheduled retraining comes with roadmap item E7. |
 | Stop collecting | `docker compose stop ingest` |

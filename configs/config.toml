@@ -47,6 +47,25 @@ max_abs_delay_s = 1800
 # Line designations that are not public service (e.g. "000" on special route 1009TX).
 exclude_lines = ["000"]
 
+[gaps]
+# Collection gaps (tram_mlops.gaps): no record from any tram for at least this long, in service hours.
+min_gap_min = 10
+# Service hours in Helsinki time; an end before the start is on the next day. Gaps outside them are
+# ignored: on 10-11 Nov no tram reported from about 02:48 to 04:00, and few between 02:00 and 05:00.
+service_start = "05:00"
+service_end = "02:00"
+# System page: how many recent service days to show.
+show_days = 14
+
+[watch]
+# Alerts (tram_mlops.watch), checked at the end of every hourly job. Log only until a channel is set up.
+# A gap is reported once, if it ended within this many hours.
+gap_lookback_h = 24
+# Report the hourly job when this many runs failed within the window, at most once per window. Not
+# "in a row": after a failed baseline build the next try waits 6 h, and the runs in between succeed.
+job_failures = 2
+job_window_h = 24
+
 [model]
 # Predict a vehicle's delay this many seconds into the future.
 horizon_s = 300

@@ -45,7 +45,7 @@ Ordered by value per day of effort, adjusted for what each item unblocks.
 | 9 | [E15 Anomaly detection](#e15-anomaly-detection) | 3–4 d | E2, E6, E16, ~2 weeks of data | **Done** 2026-11-11 (v1 on 3 days of data; evaluation grows with alerts) |
 | 10 | [E12 Packaging and container hardening](#e12-packaging-and-container-hardening) | 1.5–2 d | none | Planned |
 | 11 | [E8 Experiment tracking and model registry](#e8-experiment-tracking-and-model-registry) | 2–3 d | E7 | Planned |
-| 12 | [E10 Metrics, logs and alerts](#e10-metrics-logs-and-alerts) | 3 d | E3 | Planned |
+| 12 | [E10 Metrics, logs and alerts](#e10-metrics-logs-and-alerts) | 3 d | E3 | **Started** 2026-12-29: gap detection and alert rules, logged only until a channel is chosen |
 | 13 | [E11 Drift detection](#e11-drift-detection) | 2 d | E6 | Planned |
 | 14 | [E9 Inference API](#e9-inference-api) | 3–4 d | E6 | Planned |
 | 15 | [E13 Prediction intervals](#e13-prediction-intervals) | 3–4 d | E5, ~2 weeks of data | Planned |
@@ -259,6 +259,10 @@ Items 1–8 complete the core loop. Item 4 comes early only because its data can
   - live en-route MAE worse than persistence for an hour
   - a failed quality check
 - **Logs:** JSON format, with `run_id` and `model_version`.
+
+**Part 1, 2026-12-29.**
+- **Done:** collection gaps in service hours (`gaps.py`), shown on the System page. At the end of every hourly job, `watch.py` decides whether to alert on a new gap or on repeated job failures.
+- **Not done:** a channel to send alerts through (they go to the job's log), and an outside check for when the whole server is down.
 
 ## E11. Drift detection
 

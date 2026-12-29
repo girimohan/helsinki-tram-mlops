@@ -183,6 +183,50 @@ def test_system_page_reports_sources_and_processing(isolated_paths):
     assert any("No model deployed" in i.value for i in app.info)
 
 
+def write_minutes(processed_dir, *stretches):
+    """Partitions with one record a minute over each (from, to) stretch."""
+    times = [t for a, b in stretches for t in pd.date_range(a, b, freq="1min")]
+    df = pd.DataFrame({"vehicle": 1, "timestamp": times})
+    for day, part in df.groupby(df["timestamp"].dt.date):
+        storage.write_partition(processed_dir, day, part)
+
+
+def test_system_page_shows_collection_gaps(isolated_paths, monkeypatch):
+    # Round-the-clock service, so the test doesn't depend on when it runs.
+    monkeypatch.setenv("TRAM_GAPS_SERVICE_START", "00:00")
+    monkeypatch.setenv("TRAM_GAPS_SERVICE_END", "00:00")
+    load_config.cache_clear()
+    now = pd.Timestamp.now(tz="UTC").floor("s")
+    noon = pd.Timestamp.combine(now.tz_convert("Europe/Helsinki").date() - timedelta(days=2),
+                                datetime.min.time()).tz_localize("Europe/Helsinki") + pd.Timedelta(hours=12)
+    noon = noon.tz_convert("UTC")
+    write_minutes(isolated_paths / "processed", (noon - pd.Timedelta(hours=2), noon),
+                  (noon + pd.Timedelta(minutes=45), now - pd.Timedelta(minutes=50)))
+    write_live_raw(isolated_paths / "raw", now)  # collecting now; the partitions are just behind
+
+    app = open_page(AppTest.from_file(DASHBOARD, default_timeout=60), "system")
+    assert not app.exception
+    metrics = {m.label: m.value for m in app.metric}
+    assert (metrics["Gaps"], metrics["Time lost"], metrics["Longest gap"]) == ("1", "45 min", "45 min")
+    table = next(d.value for d in app.dataframe if "minutes" in d.value)
+    assert table[["from", "to", "minutes"]].values.tolist() == [["12:00", "12:45", 45.0]]
+    assert not app.error
+
+
+def test_system_page_says_when_nothing_is_arriving(isolated_paths, monkeypatch):
+    now = pd.Timestamp.now(tz="UTC").floor("s")
+    local = now.tz_convert("Europe/Helsinki")  # service from 3 h ago to 3 h from now
+    monkeypatch.setenv("TRAM_GAPS_SERVICE_START", f"{local - pd.Timedelta(hours=3):%H:%M}")
+    monkeypatch.setenv("TRAM_GAPS_SERVICE_END", f"{local + pd.Timedelta(hours=3):%H:%M}")
+    load_config.cache_clear()
+    write_minutes(isolated_paths / "processed", (now - pd.Timedelta(hours=30), now - pd.Timedelta(hours=26)))
+    app = open_page(AppTest.from_file(DASHBOARD, default_timeout=60), "system")
+    assert not app.exception
+    last = (now - pd.Timedelta(hours=26)).tz_convert("Europe/Helsinki")
+    assert [e.value for e in app.error] == ["**Nothing is arriving right now**: no tram has reported since "
+                                            f"{last:%d %b %H:%M}."]
+
+
 def test_history_stops_tab_uses_stop_events(isolated_paths):
     now = datetime.now(UTC)
     raw_dir = isolated_paths / "raw"

@@ -134,6 +134,12 @@ def _newest(directory: Path, glob: str) -> Path | None:
     return files[-1] if files else None
 
 
+def newest_position(raw_dir: Path) -> pd.Timestamp | None:
+    """Time of the last position the collector wrote, from the newest uncompressed raw file."""
+    newest = _newest(raw_dir, "tram_*.jsonl")
+    return last_record_time(newest) if newest else None
+
+
 def hfp_source(name: str, feed: str, raw_dir: Path, prefix: str, today: date, stale_after_s: float) -> Source:
     """A daily JSONL file the MQTT collector appends to (positions or stop events)."""
     path = _today_file(raw_dir, prefix + "_{day}.jsonl", today)

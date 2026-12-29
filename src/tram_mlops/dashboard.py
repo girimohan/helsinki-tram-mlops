@@ -10,8 +10,9 @@ one runs):
 - **History** aggregates the processed partitions with DuckDB (see ``history``).
 - **Model health** shows live accuracy: every forecast the forecaster logs is scored
   against what happened 5 minutes later, next to persistence (see ``monitoring``).
-- **System** shows how fresh and complete every data source is, what each processing
-  run kept and dropped, and which model is deployed (see ``status``).
+- **System** shows how fresh and complete every data source is, gaps in collection (see
+  ``gaps``), what each processing run kept and dropped, and which model is deployed
+  (see ``status``).
 
 To add a page, write a ``*_page()`` function and add it to ``pages()``.
 """
@@ -37,6 +38,7 @@ from tram_mlops import (
     chat_tools,
     feeds,
     forecaster,
+    gaps,
     gtfsrt,
     monitoring,
     process,
@@ -210,6 +212,13 @@ def source_statuses(raw_dir: Path, gtfsrt_dir: Path, today: date) -> list[status
         trip_updates,
         status.alerts_source(gtfsrt_dir, today),
     ]
+
+
+@st.cache_data(ttl=300, max_entries=2)
+def collection_gaps(processed_dir: Path, raw_dir: Path, start: date, version: tuple[str, float]) -> list[gaps.Gap]:
+    """Gaps from service day ``start`` on, including one that is still going on."""
+    return gaps.find_gaps(processed_dir, gaps.Settings.from_config(), start, now=pd.Timestamp.now(tz="UTC"),
+                          newest_raw=status.newest_position(raw_dir))
 
 
 @st.cache_data(ttl=60, max_entries=2)
@@ -910,6 +919,64 @@ def render_sources(sources: list[status.Source], now: pd.Timestamp) -> None:
                "nothing about the poller's health.")
 
 
+def _lost(minutes: float) -> str:
+    return f"{minutes:.0f} min" if minutes < 120 else f"{minutes / 60:.1f} h"
+
+
+def lost_minutes_chart(per_day: pd.DataFrame) -> alt.Chart:
+    df = per_day.assign(label=per_day["day"].dt.strftime("%a %d %b"))
+    return alt.Chart(df).mark_bar(color=SEQUENTIAL[2], cornerRadius=3, width=alt.RelativeBandSize(0.7)).encode(
+        x=alt.X("label:O", title="Service day", sort=list(df["label"]), axis=alt.Axis(labelAngle=0)),
+        y=alt.Y("minutes:Q", title="Minutes lost"),
+        tooltip=[alt.Tooltip("label:O", title="Day"),
+                 alt.Tooltip("minutes:Q", title="Minutes lost", format=",.0f"),
+                 alt.Tooltip("gaps:Q", title="Gaps")],
+    ).properties(height=220)
+
+
+def render_gaps(now: pd.Timestamp) -> None:
+    s = gaps.Settings.from_config()
+    show_days = cfg["gaps"]["show_days"]
+    st.caption(f"Stretches of {s.min_gap.total_seconds() / 60:.0f}+ min without a record from any tram, between "
+               f"{s.service_start:%H:%M} and {s.service_end:%H:%M} Helsinki time. The night, when trams don't run, "
+               "is not counted. Checked against the processed days, which are up to an hour behind.")
+    days = available_days(PROCESSED_DIR)
+    if not days:
+        st.info("Nothing processed yet, so gaps can't be checked.")
+        return
+    today = gaps.service_day(now, s)
+    start = max(today - timedelta(days=show_days - 1), days[0])
+    if start > today or days[-1] < start:
+        st.info(f"No processed data from the last {show_days} days, so gaps can't be checked.")
+        return
+    found = collection_gaps(PROCESSED_DIR, RAW_DIR, start, manifest_version())
+    per_day = gaps.lost_per_day(found, start, today)
+
+    c1, c2, c3 = st.columns(3)
+    c1.metric("Gaps", len(found), help=f"Since {start:%d %b}. An outage over several days counts once per day.")
+    c2.metric("Time lost", _lost(per_day["minutes"].sum()))
+    c3.metric("Longest gap", _lost(max((g.minutes for g in found), default=0)))
+    if any(g.ongoing for g in found):
+        st.error("**Nothing is arriving right now**: no tram has reported since "
+                 f"{helsinki(found[-1].since):%d %b %H:%M}.")
+    if not found:
+        st.success(f"No gaps since {start:%d %b}.")
+        return
+    st.altair_chart(lost_minutes_chart(per_day), width="stretch")
+    st.dataframe(
+        pd.DataFrame([{"day": f"{g.day:%a %d %b}", "from": f"{helsinki(g.start):%H:%M}",
+                       "to": "ongoing" if g.ongoing else f"{helsinki(g.end):%H:%M}", "minutes": g.minutes}
+                      for g in reversed(found)]),
+        hide_index=True, width="stretch",
+        column_config={
+            "day": st.column_config.TextColumn("Service day", help="A service day runs past midnight"),
+            "from": st.column_config.TextColumn("From", help="Helsinki time"),
+            "to": st.column_config.TextColumn("To", help="Helsinki time"),
+            "minutes": st.column_config.NumberColumn("Minutes lost", format="%.0f", help="Service hours only"),
+        },
+    )
+
+
 def render_processing() -> None:
     table = status.manifest_table(PROCESSED_DIR)
     if table.empty:
@@ -979,6 +1046,9 @@ def status_page() -> None:
                 st.dataframe(counts[["event", "meaning", "count"]], hide_index=True, width="stretch",
                              column_config={"event": "Event", "meaning": "Meaning",
                                             "count": st.column_config.NumberColumn("Today", format="localized")})
+
+    st.subheader("Collection gaps")
+    render_gaps(now)
 
     st.subheader("Processing runs")
     st.caption("Each UTC day of raw positions becomes one Parquet partition. Unchanged days are skipped, "

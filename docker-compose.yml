@@ -96,10 +96,14 @@ services:
   # Hourly from tram-process.timer (deploy/cpouta/): gzip raw days older than yesterday,
   # then rebuild only the day partitions whose raw file changed. A full day peaks at ~0.7 GB.
   # Then, at most once a day, rebuild the anomaly baseline from the recent partitions (~0.5 GB).
+  # Last, look for new collection gaps and repeated failures of this job (roadmap E10).
   process:
     build: .
     image: tram-mlops:local
-    command: sh -c "python -m tram_mlops.process --compact && python -m tram_mlops.anomaly baseline"
+    # The watch step runs even if the others fail or are killed, and passes on their exit code ($$ is Compose's $).
+    command: >-
+      sh -c "python -m tram_mlops.process --compact && python -m tram_mlops.anomaly baseline;
+      python -m tram_mlops.watch --job-exit $$?"
     profiles: ["jobs"]
     logging: *logging
     # Keep this near what the server really has free (~0.8 GB). A higher limit lets a runaway job
