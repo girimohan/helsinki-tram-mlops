@@ -11,6 +11,7 @@
 #   TRAM_PUBLIC_HOST, COMPOSE_PROFILES=public
 #                   serve the dashboard over HTTPS at this hostname through Caddy (server only)
 #   GROQ_API_KEY    key for the dashboard's Ask page (optional; https://console.groq.com/keys)
+#   HEALTHCHECKS_URL  ping URL the hourly job reports to (optional; https://healthchecks.io)
 
 x-logging: &logging
   driver: json-file
@@ -106,6 +107,9 @@ services:
       python -m tram_mlops.watch --job-exit $$?"
     profiles: ["jobs"]
     logging: *logging
+    environment:
+      # Private ping URL for alerts ([watch] in configs/config.toml); without one they are only logged.
+      HEALTHCHECKS_URL: ${HEALTHCHECKS_URL:-}
     # Keep this near what the server really has free (~0.8 GB). A higher limit lets a runaway job
     # stall the whole machine, collector included, long before the kernel kills it.
     mem_limit: 800m

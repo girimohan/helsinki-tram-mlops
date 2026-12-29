@@ -965,7 +965,8 @@ def render_gaps(now: pd.Timestamp) -> None:
     st.altair_chart(lost_minutes_chart(per_day), width="stretch")
     st.dataframe(
         pd.DataFrame([{"day": f"{g.day:%a %d %b}", "from": f"{helsinki(g.start):%H:%M}",
-                       "to": "ongoing" if g.ongoing else f"{helsinki(g.end):%H:%M}", "minutes": g.minutes}
+                       "to": "ongoing" if g.ongoing and g is found[-1] else f"{helsinki(g.end):%H:%M}",
+                       "minutes": g.minutes}
                       for g in reversed(found)]),
         hide_index=True, width="stretch",
         column_config={

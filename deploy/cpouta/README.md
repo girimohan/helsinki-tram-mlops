@@ -138,7 +138,7 @@ Log out and back in once so that `docker` works without `sudo`.
 | Disk space | `df -h /srv/tram` |
 | Copy data to the laptop | On the laptop: `scp "tram:/srv/tram/data/raw/tram_2026-11-*" data/raw/` (days older than yesterday are `.jsonl.gz`) |
 | Processing | Automatic: `tram-process.timer` runs `docker compose run --rm process` at half past every hour. It gzips raw days older than yesterday (about 8× smaller) and rebuilds only the day partitions whose raw file changed. Log: `journalctl -u tram-process -n 30` |
-| Collection gaps | On the dashboard's System page. The hourly job ends by checking for new gaps and repeated failures; for now it only logs them: `journalctl -u tram-process \| grep ALERT` |
+| Collection gaps | On the dashboard's System page. The hourly job ends by checking for new gaps and repeated failures and reports to Healthchecks.io ([Alerts](#alerts)). Also logged: `journalctl -u tram-process \| grep ALERT` |
 | Reprocess days | `docker compose run --rm process python -m tram_mlops.process --since 2026-11-10` (or `--rebuild` for all) |
 | Train | On the laptop for now (`train_days` in the config bounds the memory). Scheduled retraining comes with roadmap item E7. |
 | Stop collecting | `docker compose stop ingest` |
@@ -206,6 +206,23 @@ Bucket names are visible to all Allas users and can't be renamed. The keys don't
 To restore, run `rclone --config /etc/tram/rclone.conf copy allas:<bucket>/data/raw /srv/tram/data/raw`.
 
 Until backups are enabled, the volume is the only copy of the data. Copy finished days to your laptop now and then (see the table above).
+
+## Alerts
+
+The hourly job ends by reporting to [Healthchecks.io](https://healthchecks.io), which emails you when:
+- there is a new gap in the tram data, or nothing is arriving
+- the hourly job failed for the second time within 24 hours
+- no report has come for 1.5 hours, for example because the whole VM is down
+
+To turn alerts on:
+1. Sign up at healthchecks.io and add a check named `tram-hourly`. Use a **Simple** schedule with a period of **1 hour** and a grace time of **30 minutes**.
+2. Copy the check's ping URL. Treat it like a password: anyone who has it can send false reports.
+3. On the VM, run `nano ~/helsinki-tram-mlops/.env` and add this line with your URL: `HEALTHCHECKS_URL=https://hc-ping.com/...`
+4. In `~/helsinki-tram-mlops`, send a test alert: `docker compose run --rm process python -m tram_mlops.watch --test`. An email should arrive within a few minutes, and another when the next hourly run reports that all is fine.
+
+Healthchecks.io emails when the check goes down and when it recovers, not for every report. If problems follow each other hour after hour, you get one email, and the details of each are in the check's event list.
+
+Without `HEALTHCHECKS_URL`, results only go to the job's log. To stop alerts, pause the check on the website.
 
 ## Troubleshooting
 

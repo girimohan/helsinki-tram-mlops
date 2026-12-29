@@ -87,6 +87,9 @@ def test_ongoing_gap_starts_at_the_newest_record_anywhere(tmp_path):
     assert gaps.find_gaps(tmp_path, S, now=now, newest_raw=now - pd.Timedelta(seconds=10)) == []
     (gap,) = gaps.find_gaps(tmp_path, S, now=now, newest_raw=now - pd.Timedelta(minutes=25))
     assert gap.ongoing and gap.minutes == 25
+    # Still going on at night, although only service hours count.
+    (gap,) = gaps.find_gaps(tmp_path, S, now=helsinki("2026-11-11 03:30").tz_convert("UTC"))
+    assert gap.ongoing and gap.minutes == 14 * 60
     # No trams at night is not an ongoing gap.
     collect(tmp_path, ("2026-11-10 05:00", "2026-11-11 01:58"))
     assert gaps.find_gaps(tmp_path, S, now=helsinki("2026-11-11 04:30").tz_convert("UTC")) == []

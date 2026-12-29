@@ -267,7 +267,7 @@ helsinki-tram-mlops/
 │   ├── feeds.py         # DuckDB queries over raw stop events and trip updates
 │   ├── status.py        # data-source freshness and processing runs for the System page
 │   ├── gaps.py          # collection gaps: service time without a record from any tram
-│   ├── watch.py         # end of the hourly job: alerts on new gaps and repeated failures (log only so far)
+│   ├── watch.py         # end of the hourly job: reports gaps and repeated failures to Healthchecks.io
 │   ├── anomaly.py       # stuck trams, delay jumps and incidents: baseline, live detector, replay
 │   ├── network.py       # stop, line and destination names from static GTFS
 │   ├── chat_tools.py    # read-only lookups the Ask page's LLM can call
@@ -278,7 +278,7 @@ helsinki-tram-mlops/
 │   ├── dashboard.py     # Streamlit app: Live, Ask, History, Model health, System
 │   └── config.py        # TOML config with env-var overrides
 ├── configs/config.toml  # every tunable setting
-├── tests/               # 163 pytest tests, including dashboard and end-to-end pipeline tests
+├── tests/               # 172 pytest tests, including dashboard and end-to-end pipeline tests
 ├── scripts/             # sample cutter, README figures and screenshots
 ├── data/sample/         # 45-min sample of real data (10 Nov 2026, 07:30–08:15)
 ├── docs/                # ROADMAP.md, DEVELOPMENT_LOG.md, README figures and screenshots
@@ -300,7 +300,7 @@ TRAM_INGEST_SAMPLE_INTERVAL_S=5 python -m tram_mlops.ingest
 
 ```bash
 pip install -r requirements-dev.txt   # pinned test, lint and type-check tools
-pytest --cov                          # 163 tests, about 70 s; fails below 80% coverage
+pytest --cov                          # 172 tests, about 70 s; fails below 80% coverage
 ruff check src tests scripts
 mypy
 pre-commit install                    # run ruff, mypy and file checks on every commit

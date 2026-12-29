@@ -21,7 +21,7 @@ How this project was built, in order: what each stage set out to do, the decisio
 | 11 Nov | [E15 Anomaly detection](#e15-anomaly-detection-11-nov) | Live incident detection: stuck trams, delay jumps, incidents grouped by place | see the roadmap |
 | 2 Dec | [Three-week check and Model health fix](#three-week-check-and-model-health-fix-2-dec) | The Model health page no longer runs the dashboard out of memory (its claim of gap-free data was wrong, see 29 Dec) | `d087cf0` |
 | 29 Dec | [Collection gaps](#collection-gaps-and-the-baseline-job-29-dec) | The baseline job no longer stalls the server and the collector: 1,161 MB → 386 MB peak | "Anomaly baseline: build in bounded memory" |
-| 29 Dec | [E10 part 1 Gap detection](#e10-part-1-gap-detection-29-dec) | Collection gaps are found from the records and shown on the System page; alerts are decided but only logged so far | "Collection gaps: detect, show and log alerts" |
+| 29 Dec | [E10 part 1 Gap detection](#e10-part-1-gap-detection-29-dec) | Collection gaps are found from the records and shown on the System page, and reported by email through Healthchecks.io once it is switched on | "Collection gaps: detect, show and log alerts", "Alerts: report the hourly job to Healthchecks.io" |
 
 ---
 
@@ -312,13 +312,15 @@ How this project was built, in order: what each stage set out to do, the decisio
 **Built.**
 - `gaps.py` finds stretches of 10+ minutes without a record from any tram. It reads only the timestamp column, one day at a time.
 - The System page has a "Collection gaps" section: gaps, time lost and longest gap over the last 14 service days, minutes lost per day, and a list. It says so when nothing is arriving right now.
-- `watch.py` runs last in the hourly job, also when the job's other steps fail or are killed, and passes on their exit code.
+- `watch.py` runs last in the hourly job, also when the job's other steps fail or are killed, and passes on their exit code. It reports to a Healthchecks.io check, which sends the emails.
 
 **Key decisions.**
 - **Only service hours count**, 05:00–02:00 Helsinki time (`[gaps]` in the config). A longer silence is cut to the service hours it covers, one piece per service day. On 10–11 Nov no tram reported from about 02:48 to 04:00.
 - **Gaps cross file boundaries.** The last record of a day is carried into the next, also over days without a partition.
 - **A job "keeps failing" at 2 failed runs in 24 h**, not 2 in a row. A failed baseline build now waits 6 h, and the runs in between succeed, so "in a row" would have missed the fault behind this work.
-- **Each gap is alerted once**, and a failing job once a day. If sending fails, the next run tries again.
+- **An outside service sends the alerts.** The server itself was what stalled, so it can't be trusted to report that. Healthchecks.io expects a report every hour and emails when none comes. ntfy, Telegram and email sent from the server can't do that.
+- **Each gap is reported once**, but silence is a problem on every run until data arrives again. If a report doesn't get through, the next run repeats it.
+- **The ping URL is a secret**, read from `HEALTHCHECKS_URL` in the server's `.env`. It is never logged, not even in errors.
 
 **Results.**
 - On the three days of real data on the laptop (9–11 Nov, 992k rows) it finds one gap, 16 minutes on 9 Nov, and none at night. That takes 0.15 s.
@@ -326,10 +328,12 @@ How this project was built, in order: what each stage set out to do, the decisio
 
 **Problems.**
 - The first version looked only one day back for the last record, so an outage over a whole missing day was lost when asking for recent days only. A test caught it.
+- The first alert rules would have reported "all fine" at 03:00 after collection had died in the evening, because no trams are due at night. Silence now stays a problem until a record arrives.
+- Healthchecks.io answers a mistyped URL with status 200 and "OK (not found)", so the text of the answer is checked as well.
 
 **Still open.**
-- **No alert channel yet.** Alerts go to the job's log (`journalctl -u tram-process`), so nobody is notified.
-- **The server can't report its own death.** That needs an outside service that notices when the hourly job stops checking in.
+- **Alerts aren't switched on yet.** That takes a Healthchecks.io account and its ping URL on the server ([steps](../deploy/cpouta/README.md#alerts)). The sending is tested against a stand-in, not the real service.
+- **One email per bad stretch.** Healthchecks.io emails when a check goes down or recovers, so gaps in consecutive hours give one email.
 - **Weekend service hours are unverified.** The night hours come from weekdays; if trams start later on Sundays, those mornings will show false gaps.
 - It hasn't run on the server, so the 116 known gaps haven't been reproduced with it.
 
@@ -362,4 +366,4 @@ How this project was built, in order: what each stage set out to do, the decisio
 
 Automated retraining (E7) is on hold; it first needs training to fit in the server's memory.
 
-**Other open items.** See the roadmap's [Status table](ROADMAP.md#status). Next in order: E4 data-quality reports, the alert channel for E10 (gaps are detected but only logged) and E11 drift for monitoring, and the E15 follow-ups. Also: rerun the E5 backtest and the anomaly replay as weekends and more weeks arrive.
+**Other open items.** See the roadmap's [Status table](ROADMAP.md#status). Next in order: E4 data-quality reports, switching on the E10 alerts and E11 drift for monitoring, and the E15 follow-ups. Also: rerun the E5 backtest and the anomaly replay as weekends and more weeks arrive.

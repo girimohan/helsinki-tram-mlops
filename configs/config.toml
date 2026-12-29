@@ -58,10 +58,13 @@ service_end = "02:00"
 show_days = 14
 
 [watch]
-# Alerts (tram_mlops.watch), checked at the end of every hourly job. Log only until a channel is set up.
+# Alerts (tram_mlops.watch), checked at the end of every hourly job and reported to Healthchecks.io.
+# The check's ping URL is a secret: put it in this environment variable (.env on the server), never
+# here. Without it, results are only logged.
+ping_url_env = "HEALTHCHECKS_URL"
 # A gap is reported once, if it ended within this many hours.
 gap_lookback_h = 24
-# Report the hourly job when this many runs failed within the window, at most once per window. Not
+# Report a failed run of the hourly job when this many runs failed within the window. Not
 # "in a row": after a failed baseline build the next try waits 6 h, and the runs in between succeed.
 job_failures = 2
 job_window_h = 24

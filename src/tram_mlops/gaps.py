@@ -43,7 +43,7 @@ class Gap:
     start: pd.Timestamp   # UTC, cut to service hours
     end: pd.Timestamp
     since: pd.Timestamp   # the last record before the gap, which can be outside service hours
-    ongoing: bool = False  # nothing has arrived since
+    ongoing: bool = False  # nothing has arrived since, even if service has ended for the night
 
     @property
     def minutes(self) -> float:
@@ -75,7 +75,7 @@ def in_service(start: pd.Timestamp, end: pd.Timestamp, s: Settings, ongoing: boo
     while (window := service_window(day, s))[0] < end:
         a, b = max(start, window[0]), min(end, window[1])
         if b - a >= s.min_gap:
-            pieces.append(Gap(day, a, b, start, ongoing and b == end))
+            pieces.append(Gap(day, a, b, start, ongoing))
         day += timedelta(days=1)
     return pieces
 
