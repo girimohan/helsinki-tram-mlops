@@ -102,9 +102,11 @@ close_after_s = 120
 max_age_s = 120
 # The baseline (python -m tram_mlops.anomaly baseline, after hourly processing) uses this many
 # recent days, needs this many rows per line x hour cell, and is rebuilt at most this often.
+# After a build that didn't finish, it waits baseline_retry_h before trying again.
 baseline_days = 14
 baseline_min_rows = 200
 baseline_refresh_h = 24
+baseline_retry_h = 6
 
 [dashboard]
 # Live mode reads this much recent raw data straight from the ingester's files.

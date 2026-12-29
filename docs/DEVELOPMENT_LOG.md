@@ -19,7 +19,8 @@ How this project was built, in order: what each stage set out to do, the decisio
 | 11 Nov | [E18 Chat assistant](#e18-chat-assistant-11-nov) | Ask page: an LLM answers tram questions through read-only tools | `1312484`…`b87e2cd` |
 | 11 Nov | [E17 Late-tram weakness](#e17-late-tram-weakness-11-nov) | Absolute-error loss; the model now beats persistence at every delay level | `5afe34b` |
 | 11 Nov | [E15 Anomaly detection](#e15-anomaly-detection-11-nov) | Live incident detection: stuck trams, delay jumps, incidents grouped by place | see the roadmap |
-| 2 Dec | [Three-week check and Model health fix](#three-week-check-and-model-health-fix-2-dec) | 24 days collected without gaps; the Model health page no longer runs the dashboard out of memory | "Model health: read scored forecasts in bounded memory" |
+| 2 Dec | [Three-week check and Model health fix](#three-week-check-and-model-health-fix-2-dec) | The Model health page no longer runs the dashboard out of memory (its claim of gap-free data was wrong, see 29 Dec) | `d087cf0` |
+| 29 Dec | [Collection gaps](#collection-gaps-and-the-baseline-job-29-dec) | The baseline job no longer stalls the server and the collector: 1,161 MB → 386 MB peak | "Anomaly baseline: build in bounded memory" |
 
 ---
 
@@ -263,9 +264,9 @@ How this project was built, in order: what each stage set out to do, the decisio
 **Goal.** Check the system after three weeks unattended, before using the data it collected.
 
 **Found.**
-- **Collection is complete.** All 24 days from 9 Nov to 2 Dec are processed: 14.1M rows, 11–17 MB per day partition (weekends smaller), 2.7 GB on the 25 GB volume. The only gap is 12 minutes on 14 Nov, when the VM rebooted. The collector, archiver and forecaster have run without a restart since.
+- **Every day has data, but with gaps.** All 24 days from 9 Nov to 2 Dec are processed: 14.1M rows, 11–17 MB per day partition (weekends smaller), 2.7 GB on the 25 GB volume. *Corrected 29 Dec:* this entry first called the collection complete apart from 12 minutes on 14 Nov, when the VM rebooted. In fact 21 daytime gaps, 333 minutes in total, had built up since 15 Nov; see [29 Dec](#collection-gaps-and-the-baseline-job-29-dec).
 - **The Model health page crashed the dashboard.** The kernel had killed Streamlit 15 times at its 1 GB cap. The page read yesterday's and today's scored forecasts (about 190k a day) as a list of Python dicts before building a DataFrame. That peaked at 734 MB for one read. On 11 Nov there was only part of a day, so it never showed.
-- **One hourly processing run was killed** while the dashboard was crash-looping. The job is the one meant to go when memory runs short, and the next run redid its day.
+- **An hourly processing run was killed.** *Corrected 29 Dec:* this was first taken for a one-off caused by the dashboard. The job had been failing repeatedly since 23 Nov; see [29 Dec](#collection-gaps-and-the-baseline-job-29-dec).
 
 **Fix.**
 - `monitoring.read_scored` streams records and converts them to typed columns every 50k rows: timestamps as datetimes, text as categoricals, numbers as floats. It also takes a `since` cutoff.
@@ -280,14 +281,40 @@ How this project was built, in order: what each stage set out to do, the decisio
 
 ---
 
+## Collection gaps and the baseline job (29 Dec)
+
+**Goal.** Find out why the collector was losing data, and stop it.
+
+**Found.**
+- **The daily anomaly baseline build was stalling the server.** It ran after hourly processing and held a whole day's features at a time (over 900 MB) on a VM with about 800 MB free and no swap. The machine stalled for 10–45 minutes until the kernel killed the job, and the collector lost its connection meanwhile.
+- **It repeated every hour.** The baseline is rebuilt when it is over 24 h old, so a failed build was tried again an hour later. This had been going on since 23 Nov.
+- **Data lost:** 116 daytime gaps of more than 10 minutes since 15 Nov, about 37 hours in total, the longest 90 minutes (11 Dec). The records are missing from the raw files too, so they can't be backfilled.
+- **The evidence:** from 24 Nov, all 231 daytime gaps over 5 minutes fell inside runs that tried to rebuild the baseline. The 179 daytime runs that skipped the rebuild had none.
+- **The 2 Dec check missed it.** It judged completeness by whether each day had a partition of normal size, and took one killed run for a one-off. That entry is corrected above.
+
+**Fix.**
+- The build streams each partition a few vehicles at a time (`storage.iter_vehicle_batches`). Every feature looks only at its own vehicle, so the result is the same.
+- An attempt marker is written before each build. If the build dies, the next try waits 6 h (`baseline_retry_h`) instead of one.
+- The job's memory limit is 800 MB instead of 1,200 MB, close to what the server really has free, so a runaway job is killed before it stalls everything else.
+
+**Results** (14 copies of 10 Nov, 676k rows each):
+- Peak memory of the build: 1,161 MB → 386 MB on the laptop. On Linux it is about 460 MB, and it also finishes under a 450 MB limit.
+- With every row sampled, one real day gives exactly the same baseline as before. The normal build keeps every 6th row, now counted per batch, so small line × hour cells differ slightly.
+- Writing a full day's partition peaks at 706 MB on Linux, which now sets the job's limit.
+
+**Still open.** Nothing alerts on collection gaps, which is why this went unnoticed for five weeks (E10). Training and backtests must allow for the gaps.
+
+---
+
 ## Lessons across stages
 
+- **Check completeness inside the day.** A partition of normal size can still miss an hour. Look for gaps between records, not just for files.
 - **Measure on the server's limits, not the laptop's.** Memory drove E2's design, and it's still open for training.
 - **Every new baseline or breakdown found something.** Segments exposed the waiting-at-terminus effect, the backtest exposed late trams, and the live chatbot run exposed language and ranking problems. Check slices before trusting a headline number.
 - **Deploys need the same care as code.** The stale-image incident cost a day's partition. Shared images, deploy only on green CI, and backups that never delete all came from problems like it.
 - **Archive what can't be backfilled early.** HSL's predictions and alerts are now usable for the chatbot, and later for a "beats HSL" benchmark, only because archiving started before there was a use for them.
 
-## Current state and next steps (2 Dec 2026)
+## Current state and next steps (29 Dec 2026)
 
 **Running.** On one cPouta VM:
 - **Collection:** the collector and the GTFS-RT archiver
@@ -295,7 +322,7 @@ How this project was built, in order: what each stage set out to do, the decisio
 - **Dashboard:** five pages, behind Caddy
 - **Scheduled jobs:** hourly processing and backups, and deploys on green CI
 
-**Data.** 24 days collected since 9 Nov, including three weekends. The deployed model was still trained on 11 Nov, on three weekdays.
+**Data.** 51 days collected since 9 Nov, 28.4M rows, with about 37 hours of daytime gaps between 15 Nov and 29 Dec. The deployed model was still trained on 11 Nov, on three weekdays.
 
 **Deliverables.** Five of six are live:
 - live tracking
@@ -306,4 +333,4 @@ How this project was built, in order: what each stage set out to do, the decisio
 
 Automated retraining (E7) is on hold; it first needs training to fit in the server's memory.
 
-**Other open items.** See the roadmap's [Status table](ROADMAP.md#status). Next in order: E4 data-quality reports, E10 alerts and E11 drift for monitoring, and the E15 follow-ups. Also: rerun the E5 backtest and the anomaly replay as weekends and more weeks arrive.
+**Other open items.** See the roadmap's [Status table](ROADMAP.md#status). Next in order: E4 data-quality reports, E10 alerts (collection gaps first) and E11 drift for monitoring, and the E15 follow-ups. Also: rerun the E5 backtest and the anomaly replay as weekends and more weeks arrive.

@@ -35,7 +35,7 @@ import logging
 import os
 import sys
 import time
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -43,6 +43,7 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
+from pandas.api.types import union_categoricals
 
 from tram_mlops import gtfsrt, storage
 from tram_mlops.config import PROJECT_ROOT, load_config, resolve_path
@@ -51,8 +52,11 @@ from tram_mlops.network import Network, distance_m
 
 log = logging.getLogger(__name__)
 BASELINE = "baseline.json"
+BASELINE_ATTEMPT = "baseline.attempt"  # exists while a build runs, and after one that died
 LATEST = "latest.json"
 MAD_TO_SD = 1.4826
+# The baseline build holds the features of about this many rows at a time; a full day is ~700,000.
+BATCH_ROWS = 60_000
 POSITION_COLUMNS = ["vehicle", "line", "route", "direction", "operating_day", "start_time", "speed_mps", "lat",
                     "lon", "doors_open", "stop", "timestamp", "delay_s", "local_time", "hour", "weekday",
                     "at_stop", "on_time", "journey_id"]
@@ -74,6 +78,7 @@ class Settings:
     baseline_days: int = 14
     baseline_min_rows: int = 200
     baseline_refresh_h: float = 24
+    baseline_retry_h: float = 6
 
     @classmethod
     def from_config(cls) -> Settings:
@@ -118,8 +123,9 @@ def baseline_sample(feats: pd.DataFrame, s: Settings, every: int = 6) -> tuple[p
     near-duplicates) and each journey's first and last en-route position."""
     en = feats[feats["journey_elapsed_s"] >= 0]
     change = delay_change(en, s)
-    sample = pd.DataFrame({"line": en["line"].astype(str), "hour": en["hour"].astype(int),
+    sample = pd.DataFrame({"line": en["line"].astype(str), "hour": en["hour"].astype("int8"),
                            "change": change.astype("float32")}).dropna().iloc[::every]
+    sample = sample.astype({"line": "category"})  # two weeks of samples are held at once
     ordered = en.sort_values("timestamp")
     ends = pd.concat([ordered.groupby(["vehicle", "journey_id"]).head(1),
                       ordered.groupby(["vehicle", "journey_id"]).tail(1)])
@@ -148,7 +154,12 @@ def _termini(points: pd.DataFrame, min_trips: int = 2, merge_m: float = 100) -> 
 
 def combine_baseline(samples: Iterable[pd.DataFrame], points: Iterable[pd.DataFrame], s: Settings,
                      days: list[str]) -> Baseline:
-    sample = pd.concat(list(samples), ignore_index=True)
+    samples = list(samples)
+    sample = pd.DataFrame({
+        "line": union_categoricals([x["line"].astype("category") for x in samples]),
+        "hour": np.concatenate([x["hour"] for x in samples]),
+        "change": np.concatenate([x["change"] for x in samples]),
+    })
     pts = pd.concat(list(points), ignore_index=True)
     stats: dict[str, list[float]] = {}
 
@@ -157,7 +168,7 @@ def combine_baseline(samples: Iterable[pd.DataFrame], points: Iterable[pd.DataFr
         return [round(median, 1), round(float((values - median).abs().median()), 1), float(len(values))]
 
     if not sample.empty:
-        for line, group in sample.groupby("line"):
+        for line, group in sample.groupby("line", observed=True):
             if len(group) >= s.baseline_min_rows:
                 stats[str(line)] = robust(group["change"])
             for hour, cell in group.groupby("hour"):
@@ -173,17 +184,21 @@ def day_features(root: Path, day: date) -> pd.DataFrame:
     return add_features(df) if not df.empty else df
 
 
+def day_feature_batches(root: Path, day: date, batch_rows: int = BATCH_ROWS) -> Iterator[pd.DataFrame]:
+    """``day_features`` a few vehicles at a time. Every feature looks only at its own vehicle's
+    rows, so the batches together equal the whole day at a fraction of the memory."""
+    for df in storage.iter_vehicle_batches(root, day, POSITION_COLUMNS, batch_rows):
+        yield add_features(df)
+
+
 def build_baseline(root: Path, s: Settings, days: list[date] | None = None) -> Baseline:
     days = days if days is not None else storage.list_partitions(root)[-s.baseline_days:]
     samples, points = [], []
     for day in days:
-        feats = day_features(root, day)
-        if feats.empty:
-            continue
-        sample, pts = baseline_sample(feats, s)
-        samples.append(sample)
-        points.append(pts)
-        del feats
+        for feats in day_feature_batches(root, day):
+            sample, pts = baseline_sample(feats, s)
+            samples.append(sample)
+            points.append(pts)
     if not samples:
         return Baseline()
     return combine_baseline(samples, points, s, [d.isoformat() for d in days])
@@ -590,8 +605,18 @@ def run_baseline(force: bool = False) -> Baseline | None:
     if not force and path.exists() and time.time() - os.path.getmtime(path) < s.baseline_refresh_h * 3600:
         log.info("Baseline is less than %s h old; skipping (--force to rebuild)", s.baseline_refresh_h)
         return None
+    # Written before the build, so it survives even a build killed for using too much memory. Without
+    # it, a build that always fails runs every hour.
+    attempt = out_dir / BASELINE_ATTEMPT
+    if not force and attempt.exists() and time.time() - os.path.getmtime(attempt) < s.baseline_retry_h * 3600:
+        log.warning("The last baseline build did not finish; trying again %s h after it (--force to rebuild)",
+                    s.baseline_retry_h)
+        return None
+    out_dir.mkdir(parents=True, exist_ok=True)
+    attempt.write_text(datetime.now(UTC).isoformat(timespec="seconds"), encoding="utf-8")
     baseline = build_baseline(resolve_path(cfg["paths"]["processed_dir"]), s)
     baseline.save(path)
+    attempt.unlink(missing_ok=True)
     log.info("Baseline from %d days: %d line/hour cells, %d routes with termini", len(baseline.days),
              len(baseline.change), len(baseline.termini))
     return baseline

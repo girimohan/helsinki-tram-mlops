@@ -1,4 +1,5 @@
 import json
+import os
 from datetime import UTC, date, datetime, timedelta
 
 import pandas as pd
@@ -134,6 +135,40 @@ def test_baseline_from_history_round_trips(feats, tmp_path):
     assert b.at_terminus("1004", "1", *TERMINUS, radius_m=50)
     b.save(tmp_path / "b.json")
     assert anomaly.Baseline.load(tmp_path / "b.json") == b
+
+
+def test_baseline_built_in_vehicle_batches_equals_the_whole_day(tmp_path):
+    df = clean(pd.DataFrame([r for veh in range(1, 6) for r in track(veh, str(veh), f"100{veh}", 30,
+                                                                    start_delay=veh * 7)]))
+    storage.write_partition(tmp_path, date(2026, 11, 10), df)
+    batches = list(storage.iter_vehicle_batches(tmp_path, date(2026, 11, 10), anomaly.POSITION_COLUMNS, 200))
+    assert len(batches) > 1
+    owners = [set(b["vehicle"]) for b in batches]
+    assert sum(len(o) for o in owners) == len(set.union(*owners)) == 5  # no tram is split
+    batched = pd.concat(anomaly.day_feature_batches(tmp_path, date(2026, 11, 10), 200), ignore_index=True)
+    pd.testing.assert_frame_equal(batched, anomaly.day_features(tmp_path, date(2026, 11, 10)))
+
+
+def test_a_failed_baseline_build_is_not_retried_every_hour(tmp_path, monkeypatch):
+    calls = []
+
+    def build(root, s):
+        calls.append(1)
+        if len(calls) == 1:
+            raise MemoryError  # stands in for the kernel killing the job
+        return baseline()
+
+    monkeypatch.setattr(anomaly, "build_baseline", build)
+    monkeypatch.setattr(anomaly, "load_config", lambda: {
+        "paths": {"anomalies_dir": str(tmp_path), "processed_dir": str(tmp_path)}, "anomaly": {}})
+    with pytest.raises(MemoryError):
+        anomaly.run_baseline()
+    assert anomaly.run_baseline() is None and len(calls) == 1  # too soon
+    attempt = tmp_path / anomaly.BASELINE_ATTEMPT
+    old = attempt.stat().st_mtime - 7 * 3600
+    os.utime(attempt, (old, old))
+    assert anomaly.run_baseline() is not None and len(calls) == 2
+    assert not attempt.exists() and (tmp_path / anomaly.BASELINE).exists()
 
 
 def write_alert(gtfsrt_dir, seen, start, route="1003", effect="REDUCED_SERVICE"):

@@ -184,11 +184,36 @@ def read_positions(root: Path, start: date | None = None, end: date | None = Non
     if not days:
         return to_table(pd.DataFrame()).select(cols).to_pandas()
     dataset = ds.dataset([str(partition_path(root, d)) for d in days], schema=POSITIONS_SCHEMA, format="parquet")
-    df = dataset.to_table(columns=cols).to_pandas()
+    return _positions_frame(dataset.to_table(columns=cols))
+
+
+def _positions_frame(table: pa.Table) -> pd.DataFrame:
+    df = table.to_pandas()
     for col in ("line", "route", "direction", "operating_day", "start_time"):
         if col in df:
             df[col] = df[col].astype("string")
     return df
+
+
+def iter_vehicle_batches(root: Path, day: date, columns: Iterable[str], batch_rows: int) -> Iterator[pd.DataFrame]:
+    """One day's positions, streamed as frames of whole vehicles, each about ``batch_rows`` rows.
+
+    Partitions are sorted by vehicle, so only the current frame's rows are held in memory.
+    """
+    cols = list(columns)
+    held: list[pa.RecordBatch] = []
+    with pq.ParquetFile(partition_path(root, day)) as file:
+        for batch in file.iter_batches(batch_size=min(batch_rows, 20_000), columns=cols):
+            vehicle = batch.column(cols.index("vehicle")).to_numpy(zero_copy_only=False)
+            if sum(b.num_rows for b in held) + batch.num_rows >= batch_rows and len(vehicle):
+                # Everything before the last vehicle in this batch is complete.
+                cut = int((vehicle != vehicle[-1]).sum())
+                if cut:
+                    yield _positions_frame(pa.Table.from_batches([*held, batch.slice(0, cut)]))
+                    held, batch = [], batch.slice(cut)
+            held.append(batch)
+    if sum(b.num_rows for b in held):
+        yield _positions_frame(pa.Table.from_batches(held))
 
 
 def dataset_glob(root: Path) -> str:

@@ -94,15 +94,17 @@ services:
       - caddy_config:/config
 
   # Hourly from tram-process.timer (deploy/cpouta/): gzip raw days older than yesterday,
-  # then rebuild only the day partitions whose raw file changed. A full day peaks at ~0.8 GB.
-  # Then, at most once a day, rebuild the anomaly baseline from the recent partitions.
+  # then rebuild only the day partitions whose raw file changed. A full day peaks at ~0.7 GB.
+  # Then, at most once a day, rebuild the anomaly baseline from the recent partitions (~0.5 GB).
   process:
     build: .
     image: tram-mlops:local
     command: sh -c "python -m tram_mlops.process --compact && python -m tram_mlops.anomaly baseline"
     profiles: ["jobs"]
     logging: *logging
-    mem_limit: 1200m
+    # Keep this near what the server really has free (~0.8 GB). A higher limit lets a runaway job
+    # stall the whole machine, collector included, long before the kernel kills it.
+    mem_limit: 800m
     # If memory runs short, this job is the one to go; the next run redoes its day.
     oom_score_adj: 500
     volumes:
